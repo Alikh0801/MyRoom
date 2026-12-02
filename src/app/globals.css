@@ -2128,6 +2128,76 @@ img {
   object-fit: contain;
 }
 
+/* --- Barmaqla sürüşdürmə (swipe) ---
+   touch-action: şaquli sürüşdürmə və iki barmaqla böyütmə brauzerdə qalır,
+   üfüqi hərəkət isə JS-ə ötürülür. Bu olmasa brauzer üfüqi hərəkəti özü
+   götürür və pointercancel göndərir — swipe ümumiyyətlə işləməzdi. */
+.image-slider__viewport {
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  --swipe-x: 0px;
+  --swipe-opacity: 1;
+}
+
+/* Siçanla sürükləyəndə brauzerin şəkli "kəsib aparmasının" qarşısı */
+.image-slider__viewport img {
+  -webkit-user-drag: none;
+}
+
+/* Yerdəyişmə JS-dən CSS dəyişəni ilə gəlir — barmaq hər piksel hərəkət
+   edəndə React render etmir */
+.image-slider__img {
+  transform: translateX(var(--swipe-x));
+  opacity: var(--swipe-opacity);
+}
+
+/* Barmaq buraxılıb keçid olmayanda şəkil yerinə hamar qayıdır */
+.image-slider__viewport--settling .image-slider__img {
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+/* Yeni şəkil gəldiyi tərəfdən qısa sürüşmə ilə daxil olur. Yalnız "from"
+   verilib: animasiya şəklin adi vəziyyətində (translateX(0)) bitir. */
+.image-slider__img--enter-next {
+  animation: image-slider-enter-next 0.22s ease-out;
+}
+
+.image-slider__img--enter-prev {
+  animation: image-slider-enter-prev 0.22s ease-out;
+}
+
+/* Animasiya bitməmiş yeni sürüşdürmə başlasa, barmaq dərhal idarəni alsın
+   (CSS animasiyası inline dəyişəndən üstün olduğu üçün) */
+.image-slider__viewport--dragging .image-slider__img {
+  animation: none;
+}
+
+@keyframes image-slider-enter-next {
+  from {
+    transform: translateX(32px);
+    opacity: 0.4;
+  }
+}
+
+@keyframes image-slider-enter-prev {
+  from {
+    transform: translateX(-32px);
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .image-slider__img--enter-next,
+  .image-slider__img--enter-prev {
+    animation: none;
+  }
+
+  .image-slider__viewport--settling .image-slider__img {
+    transition: none;
+  }
+}
+
 /* Böyük şəkil yüklənənə qədər görünən kiçik versiya. next/image "fill"
    rejimindəki böyük şəkillə eyni yeri tutur və eyni cür sığdırılır ki,
    böyüyü üstə çəkiləndə heç bir sürüşmə olmasın. */

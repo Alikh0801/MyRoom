@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LISTING_IMAGE_DISPLAY_QUALITY } from "@/lib/images/listing-images";
 
 export interface SliderImage {
@@ -63,6 +63,40 @@ function preloadImage(url: string): Promise<void> {
  */
 const PRELOAD_OFFSETS = [1, 2, -1];
 
+/*
+ * Barmaqla sürüşdürmə (swipe). Pointer Events ilə yazılıb, ona görə həm
+ * toxunma, həm də siçanla sürükləmə işləyir.
+ *
+ * Şəkil barmağın ardınca gedir; buraxanda kifayət qədər uzağa və ya sürətlə
+ * çəkilibsə növbəti/əvvəlki foto açılır, yoxsa yerinə qayıdır. Yerdəyişmə
+ * React state-i ilə yox, viewport-dakı CSS dəyişəni (--swipe-x) ilə edilir:
+ * barmaq hər piksel hərəkət edəndə komponentin yenidən render olunmasına
+ * ehtiyac yoxdur.
+ */
+interface SwipeGesture {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  /** İlk bir neçə pikseldən sonra bəlli olur; "y" olsa jest buraxılır */
+  axis: "x" | "y" | null;
+  dx: number;
+  lastX: number;
+  lastTime: number;
+  /** px/ms — qısa, sürətli "flick"i tanımaq üçün */
+  velocity: number;
+}
+
+/** Barmaq bu qədər hərəkət edənə qədər istiqamət müəyyən edilmir */
+const SWIPE_AXIS_LOCK_PX = 8;
+/** Keçid üçün minimum məsafə: 40px və ya viewport eninin 15%-i */
+const SWIPE_MIN_DISTANCE_PX = 40;
+const SWIPE_DISTANCE_RATIO = 0.15;
+/** Qısa, amma sürətli çəkiş də keçid sayılır */
+const SWIPE_FLICK_MIN_PX = 20;
+const SWIPE_FLICK_VELOCITY = 0.4;
+
+type SlideDirection = "next" | "prev";
+
 interface ImageSliderProps {
   images: SliderImage[];
   priority?: boolean;
@@ -85,18 +119,120 @@ export function ImageSlider({
 }: ImageSliderProps) {
   const t = useTranslations("listing");
   const [index, setIndex] = useState(initialIndex);
+  /** Yeni şəklin hansı tərəfdən daxil olduğu — giriş animasiyası üçün */
+  const [enterFrom, setEnterFrom] = useState<SlideDirection | null>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const gestureRef = useRef<SwipeGesture | null>(null);
   const count = images.length;
 
   const goTo = useCallback(
-    (next: number) => {
+    (next: number, direction: SlideDirection | null = null) => {
       if (count <= 1) return;
+      setEnterFrom(direction);
       setIndex(((next % count) + count) % count);
     },
     [count]
   );
 
-  const goPrev = useCallback(() => goTo(index - 1), [goTo, index]);
-  const goNext = useCallback(() => goTo(index + 1), [goTo, index]);
+  const goPrev = useCallback(() => goTo(index - 1, "prev"), [goTo, index]);
+  const goNext = useCallback(() => goTo(index + 1, "next"), [goTo, index]);
+
+  /**
+   * Şəkilləri barmağın ardınca sürüşdürür. settle = true olanda yerinə
+   * animasiya ilə qayıdır.
+   */
+  function setSwipeOffset(dx: number, settle: boolean) {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const width = viewport.clientWidth || 1;
+    viewport.classList.toggle("image-slider__viewport--settling", settle);
+    viewport.classList.toggle("image-slider__viewport--dragging", !settle && dx !== 0);
+    viewport.style.setProperty("--swipe-x", `${dx}px`);
+    // Çəkdikcə bir az solur — keçidin baş verəcəyini hiss etdirir
+    viewport.style.setProperty(
+      "--swipe-opacity",
+      String(1 - Math.min(Math.abs(dx) / width, 1) * 0.4)
+    );
+  }
+
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (count <= 1) return;
+    // İkinci barmaq (iki barmaqla böyütmə) — sürüşdürməni dayandırırıq
+    if (gestureRef.current) {
+      gestureRef.current = null;
+      setSwipeOffset(0, true);
+      return;
+    }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    // Oxlar adi düymə kimi qalsın — onlardan başlayan hərəkət swipe deyil
+    if ((e.target as HTMLElement).closest("button")) return;
+
+    gestureRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      axis: null,
+      dx: 0,
+      lastX: e.clientX,
+      lastTime: e.timeStamp,
+      velocity: 0,
+    };
+  }
+
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const gesture = gestureRef.current;
+    if (!gesture || e.pointerId !== gesture.pointerId) return;
+
+    const dx = e.clientX - gesture.startX;
+    const dy = e.clientY - gesture.startY;
+
+    if (!gesture.axis) {
+      if (Math.abs(dx) < SWIPE_AXIS_LOCK_PX && Math.abs(dy) < SWIPE_AXIS_LOCK_PX) {
+        return;
+      }
+      gesture.axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y";
+      // Şaquli hərəkət sürüşdürmə deyil — səhifə/brauzer özü idarə etsin
+      if (gesture.axis === "y") {
+        gestureRef.current = null;
+        return;
+      }
+      // Barmaq şəkildən kənara çıxsa da hərəkət bizdə qalsın; siçanla
+      // sürükləyib fonun üstündə buraxanda lightbox təsadüfən bağlanmasın
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+
+    const elapsed = e.timeStamp - gesture.lastTime;
+    if (elapsed > 0) gesture.velocity = (e.clientX - gesture.lastX) / elapsed;
+    gesture.lastX = e.clientX;
+    gesture.lastTime = e.timeStamp;
+    gesture.dx = dx;
+    setSwipeOffset(dx, false);
+  }
+
+  function finishSwipe(e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) {
+    const gesture = gestureRef.current;
+    if (!gesture || e.pointerId !== gesture.pointerId) return;
+    gestureRef.current = null;
+    if (gesture.axis !== "x") return;
+
+    const width = viewportRef.current?.clientWidth ?? 0;
+    const distance = Math.abs(gesture.dx);
+    const farEnough = distance > Math.max(SWIPE_MIN_DISTANCE_PX, width * SWIPE_DISTANCE_RATIO);
+    const flicked =
+      distance > SWIPE_FLICK_MIN_PX &&
+      Math.abs(gesture.velocity) > SWIPE_FLICK_VELOCITY &&
+      Math.sign(gesture.velocity) === Math.sign(gesture.dx);
+
+    if (!cancelled && (farEnough || flicked)) {
+      // Yeni şəkil öz giriş animasiyası ilə gəlir, köhnənin yerdəyişməsi
+      // sıfırlanır
+      setSwipeOffset(0, false);
+      if (gesture.dx < 0) goNext();
+      else goPrev();
+    } else {
+      setSwipeOffset(0, true);
+    }
+  }
 
   useEffect(() => {
     if (index >= count && count > 0) setIndex(0);
@@ -152,10 +288,18 @@ export function ImageSlider({
     !useNativeImg && current.thumbUrl && current.thumbUrl !== current.url
       ? current.thumbUrl
       : null;
+  const enterClass = enterFrom ? ` image-slider__img--enter-${enterFrom}` : "";
 
   return (
     <div className={`image-slider${fit === "contain" ? " image-slider--contain" : ""}`}>
-      <div className="image-slider__viewport">
+      <div
+        ref={viewportRef}
+        className="image-slider__viewport"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishSwipe(e, false)}
+        onPointerCancel={(e) => finishSwipe(e, true)}
+      >
         {/* Böyük şəkil yüklənənə qədər onun yerində kiçik versiya görünür.
             Böyük şəkil eyni ölçüdə üstə çəkilir və hazır olan kimi onu tam
             örtür — ayrıca state lazım deyil. Kiçik versiya əksər hallarda
@@ -167,7 +311,8 @@ export function ImageSlider({
             src={placeholderUrl}
             alt=""
             aria-hidden="true"
-            className="image-slider__img image-slider__img--placeholder"
+            draggable={false}
+            className={`image-slider__img image-slider__img--placeholder${enterClass}`}
           />
         )}
 
@@ -177,7 +322,8 @@ export function ImageSlider({
             key={current.id}
             src={current.url}
             alt={current.alt}
-            className="image-slider__img image-slider__img--native"
+            draggable={false}
+            className={`image-slider__img image-slider__img--native${enterClass}`}
           />
         ) : (
           <Image
@@ -192,7 +338,8 @@ export function ImageSlider({
             fetchPriority="high"
             quality={quality}
             sizes={sizes}
-            className="image-slider__img"
+            draggable={false}
+            className={`image-slider__img${enterClass}`}
           />
         )}
 
@@ -228,7 +375,9 @@ export function ImageSlider({
               key={img.id}
               type="button"
               className={`image-slider__dot${i === index ? " image-slider__dot--active" : ""}`}
-              onClick={() => setIndex(i)}
+              onClick={() =>
+                goTo(i, i > index ? "next" : i < index ? "prev" : null)
+              }
               aria-label={t("photoNumber", { number: i + 1 })}
             />
           ))}
