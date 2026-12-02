@@ -2128,6 +2128,16 @@ img {
   object-fit: contain;
 }
 
+/* Böyük şəkil yüklənənə qədər görünən kiçik versiya. next/image "fill"
+   rejimindəki böyük şəkillə eyni yeri tutur və eyni cür sığdırılır ki,
+   böyüyü üstə çəkiləndə heç bir sürüşmə olmasın. */
+.image-slider__img--placeholder {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .image-slider__img--native {
   position: relative;
   max-width: 100%;

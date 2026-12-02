@@ -129,6 +129,7 @@ export function ListingPhotoGrid({ images }: ListingPhotoGridProps) {
     id: img.id,
     url: img.url,
     alt: img.alt,
+    thumbUrl: img.thumbUrl,
   }));
 
   return (
